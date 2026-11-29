@@ -6,7 +6,7 @@ set -Eeuo pipefail
 # Переопределяем pager только для этого процесса, не меняя настройки пользователя.
 export GIT_PAGER=cat
 
-SCRIPT_VERSION="1.9.0"
+SCRIPT_VERSION="1.9.1"
 AUTO_MODE=false
 INSTALL_MODE=false
 ARG_REPO=""
@@ -1564,12 +1564,85 @@ prepare_ssh_wrapper() {
     # filename, so pass the key through the environment without shell expansion.
     # /tmp may be mounted noexec even after chmod 700. Executable helpers
     # belong beside the configuration; cleanup removes them on exit.
+    local host_checking="accept-new" repository_host="" resolved_host=""
+
+    # StrictHostKeyChecking=accept-new появился в OpenSSH 7.6. На старых
+    # хостингах (например, OpenSSH 7.4) ssh падает с "unsupported option".
+    # Тогда закрепляем ключ хоста так: known_hosts -> yes, иначе -> no
+    # (первое подключение добавит ключ, дальше будет yes).
+    if ! ssh_supports_accept_new; then
+        repository_host="$(repository_ssh_host || true)"
+        if [[ -n "${repository_host}" ]]; then
+            resolved_host="$(ssh_resolved_host "${repository_host}")"
+            if ssh_host_key_is_known "${resolved_host}"; then
+                host_checking="yes"
+            else
+                host_checking="no"
+            fi
+        else
+            host_checking="no"
+        fi
+        echo "$(t m274 "Old OpenSSH: StrictHostKeyChecking=accept-new is not supported, using ${host_checking}.")" >&2
+    fi
+
     SSH_WRAPPER_FILE="$(mktemp "${PROJECT_CONFIG_DIR}/.sync-repo-ssh.XXXXXX")"
     {
         echo '#!/usr/bin/env bash'
-        echo 'exec ssh -i "$SYNC_SSH_PRIVATE_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new "$@"'
+        printf 'exec ssh -i "$SYNC_SSH_PRIVATE_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=%s "$@"\n' "${host_checking}"
     } > "${SSH_WRAPPER_FILE}"
     chmod 700 "${SSH_WRAPPER_FILE}"
+}
+
+# OpenSSH 7.6+ понимает StrictHostKeyChecking=accept-new.
+ssh_supports_accept_new() {
+    local version major minor
+    version="$(ssh -V 2>&1 || true)"
+    if [[ "${version}" =~ OpenSSH_([0-9]+)\.([0-9]+) ]]; then
+        major="${BASH_REMATCH[1]}"
+        minor="${BASH_REMATCH[2]}"
+        (( major > 7 || (major == 7 && minor >= 6) ))
+        return
+    fi
+    # Не OpenSSH (Dropbear и т.п.): опцию не используем.
+    return 1
+}
+
+# Хост из REPOSITORY_URL: git@host:path, ssh://git@host/path, https://host/path.
+repository_ssh_host() {
+    local url="${REPOSITORY_URL}"
+    case "${url}" in
+        *://*)
+            url="${url#*://}"
+            url="${url#*@}"
+            printf '%s\n' "${url%%/*}"
+            ;;
+        *@*:*)
+            url="${url#*@}"
+            printf '%s\n' "${url%%:*}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Разворачивает алиас из ~/.ssh/config в реальный HostName.
+ssh_resolved_host() {
+    local host="$1" resolved=""
+    resolved="$(ssh -G "${host}" 2>/dev/null \
+        | awk 'tolower($1) == "hostname" { print $2; exit }')" || true
+    printf '%s\n' "${resolved:-${host}}"
+}
+
+ssh_host_key_is_known() {
+    local host="$1" known_hosts
+    command -v ssh-keygen >/dev/null 2>&1 || return 1
+    # ssh-keygen's implicit file lookup uses the account home directory rather
+    # than a HOME value inherited by a test or wrapper. State the path
+    # explicitly and avoid accidentally checking another user's keys.
+    known_hosts="${HOME}/.ssh/known_hosts"
+    [[ -r "${known_hosts}" ]] || return 1
+    ssh-keygen -F "${host}" -f "${known_hosts}" >/dev/null 2>&1
 }
 
 fetch_repository() {
@@ -2087,5 +2160,4 @@ if [[ "${INSTALL_MODE}" == true ]]; then
     print_hint "$(t m245 "Installed. To update later, run: bash .deploy/sync_repo_from_git.sh --auto")"
 fi
 git --no-pager log -1 --oneline
-
 

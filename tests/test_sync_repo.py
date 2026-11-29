@@ -5,6 +5,7 @@ import os
 import json
 import errno
 import pty
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +15,16 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".deploy/sync_repo_from_git.sh"
+
+
+def script_with_version(version):
+    """Return the script text with SCRIPT_VERSION replaced by ``version``."""
+    text, replaced = re.subn(r'SCRIPT_VERSION="[^"]+"',
+                             f'SCRIPT_VERSION="{version}"',
+                             SCRIPT.read_text(), count=1)
+    if replaced != 1:
+        raise AssertionError("SCRIPT_VERSION not found in the script")
+    return text
 
 
 class SyncRepoTest(unittest.TestCase):
@@ -339,7 +350,7 @@ class SyncRepoTest(unittest.TestCase):
         self.assertFalse(Path(record["helper"]).exists())
         self.assertEqual(args[:2], ["-i", str(key)])
         self.assertIn("IdentitiesOnly=yes", args)
-        self.assertIn("StrictHostKeyChecking=accept-new", args)
+        self.assertIn("StrictHostKeyChecking=no", args)
         self.assertEqual(args[-2:], ["git@example.invalid", "git-upload-pack"])
         self.assertEqual(list(self.root.glob("sync-repo-ssh.*")), [])
         self.assertEqual(list(noexec.iterdir()), [])
@@ -350,6 +361,68 @@ class SyncRepoTest(unittest.TestCase):
         self.assertEqual(list((project / ".deploy").glob(".sync-repo-ssh.*")), [])
         self.assertEqual((project / "public_html/include/app.php").read_text(), "new\n")
         self.assert_runtime(project)
+
+    def ssh_version_env(self, version, home=None):
+        """Fake ssh that reports a version and records the wrapper arguments."""
+        directory = self.root / "ssh-bin"
+        directory.mkdir(exist_ok=True)
+        ssh = directory / "ssh"
+        ssh.write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, os, sys\n'
+            'if sys.argv[1:2] == ["-V"]:\n'
+            '    print(os.environ["FAKE_SSH_VERSION"], file=sys.stderr)\n'
+            '    sys.exit(0)\n'
+            'if sys.argv[1:2] == ["-G"]:\n'
+            '    print("hostname example.invalid")\n'
+            '    sys.exit(0)\n'
+            'open(os.environ["SSH_MARKER"], "w").write(json.dumps({"args": sys.argv[1:]}))\n')
+        ssh.chmod(0o755)
+        env = self.legacy_git_env()
+        env.update(PATH=f"{directory}:{env['PATH']}",
+                   FAKE_SSH_VERSION=version,
+                   SSH_MARKER=str(self.root / "ssh-args"))
+        if home is not None:
+            env["HOME"] = str(home)
+        return env
+
+    def ssh_project(self, name, url=None):
+        project = self.fixture(name=name, fresh=True)
+        key = project / ".deploy/key with spaces"
+        key.write_text("test key")
+        (project / ".deploy/sync_repo_from_git.conf").write_text(
+            f"REPOSITORY_URL={url or self.remote}\nREMOTE=origin\nBRANCH=main\n"
+            f"AUTH_MODE=ssh\nSSH_PRIVATE_KEY={key}\n")
+        return project
+
+    def test_modern_openssh_uses_accept_new(self):
+        project = self.ssh_project("modern-ssh")
+        env = self.ssh_version_env("OpenSSH_8.9p1, OpenSSL 3.0.2")
+        result = self.deploy(project, env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        args = json.loads(Path(env["SSH_MARKER"]).read_text())["args"]
+        self.assertIn("StrictHostKeyChecking=accept-new", args)
+
+    def test_old_openssh_falls_back_to_strict_host_checking(self):
+        project = self.ssh_project("old-ssh")
+        env = self.ssh_version_env("OpenSSH_7.4p1, OpenSSL 1.0.2k")
+        result = self.deploy(project, env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        args = json.loads(Path(env["SSH_MARKER"]).read_text())["args"]
+        self.assertIn("StrictHostKeyChecking=no", args)
+        self.assertIn("не поддерживается", result.stderr)
+
+    def test_old_openssh_uses_yes_when_host_is_known(self):
+        project = self.ssh_project("known-ssh", url="git@example.invalid:owner/repo.git")
+        home = self.root / "known-home"
+        (home / ".ssh").mkdir(parents=True)
+        (home / ".ssh/known_hosts").write_text(
+            "example.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestOnlyKeyMaterial\n")
+        env = self.ssh_version_env("OpenSSH_7.4p1, OpenSSL 1.0.2k", home=home)
+        result = self.deploy(project, env)
+        self.assertNotEqual(result.returncode, 0)
+        args = json.loads(Path(env["SSH_MARKER"]).read_text())["args"]
+        self.assertIn("StrictHostKeyChecking=yes", args)
 
     def test_askpass_avoids_noexec_tmp_and_is_cleaned(self):
         project = self.fixture(fresh=True)
@@ -460,8 +533,7 @@ class SyncRepoTest(unittest.TestCase):
     def test_confirmed_self_update_restarts_new_script(self):
         project = self.fixture()
         payload = self.root / "updated.sh"
-        payload.write_text(SCRIPT.read_text().replace(
-            'SCRIPT_VERSION="1.9.0"', 'SCRIPT_VERSION="1.9.1"', 1).replace(
+        payload.write_text(script_with_version("1.9.2").replace(
             "set -Eeuo pipefail", 'set -Eeuo pipefail\nprintf \'%s\\n\' "$*" > "$UPDATE_MARKER"', 1))
         env = self.mock_curl(payload)
         marker = self.root / "update-marker"
@@ -478,7 +550,7 @@ class SyncRepoTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 project = self.fixture(name="skip-update-" + str(len(list(self.root.glob('skip-update-*')))))
                 payload = self.root / "new-version.sh"
-                payload.write_text(SCRIPT.read_text().replace('SCRIPT_VERSION="1.9.0"', 'SCRIPT_VERSION="1.9.1"', 1))
+                payload.write_text(script_with_version("1.9.2"))
                 env = self.mock_curl(payload)
                 result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
                                       env=env, check=False, input=answer + "1\n")
@@ -492,20 +564,20 @@ class SyncRepoTest(unittest.TestCase):
     def test_auto_mode_reports_update_without_installing_or_waiting(self):
         project = self.fixture()
         payload = self.root / "new-version.sh"
-        payload.write_text(SCRIPT.read_text().replace('SCRIPT_VERSION="1.9.0"', 'SCRIPT_VERSION="1.9.1"', 1))
+        payload.write_text(script_with_version("1.9.2"))
         result = self.deploy(project, self.mock_curl(payload))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("1.9.0", result.stdout)
+        self.assertIn("1.9.1", result.stdout)
         self.assertEqual((project / ".deploy/sync_repo_from_git.sh").read_text(), SCRIPT.read_text())
         self.assertEqual((project / "public_html/include/app.php").read_text(), "new\n")
         self.assert_runtime(project)
 
     def test_same_or_older_version_is_not_installed(self):
-        for version in ("1.9.0", "1.3.10"):
+        for version in ("1.9.1", "1.3.10"):
             with self.subTest(version=version):
                 project = self.fixture(name="version-" + version)
                 payload = self.root / "other-version.sh"
-                payload.write_text(SCRIPT.read_text().replace('SCRIPT_VERSION="1.9.0"', 'SCRIPT_VERSION="' + version + '"', 1) + "\n# changed payload\n")
+                payload.write_text(script_with_version(version) + "\n# changed payload\n")
                 result = self.interactive_deploy(project, "", self.mock_curl(payload))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertNotIn("Доступна новая версия", result.stdout)
@@ -516,7 +588,7 @@ class SyncRepoTest(unittest.TestCase):
     def test_eof_at_update_prompt_does_not_install_download(self):
         project = self.fixture()
         payload = self.root / "new-version.sh"
-        payload.write_text(SCRIPT.read_text().replace('SCRIPT_VERSION="1.9.0"', 'SCRIPT_VERSION="1.9.1"', 1))
+        payload.write_text(script_with_version("1.9.2"))
         result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
                               env=self.mock_curl(payload), check=False, input="")
         self.assertNotEqual(result.returncode, 0)
@@ -1163,5 +1235,4 @@ exit 0
 
 if __name__ == "__main__":
     unittest.main()
-
 
