@@ -6,9 +6,10 @@ set -Eeuo pipefail
 # Переопределяем pager только для этого процесса, не меняя настройки пользователя.
 export GIT_PAGER=cat
 
-SCRIPT_VERSION="1.9.1"
+SCRIPT_VERSION="1.10.0"
 AUTO_MODE=false
 INSTALL_MODE=false
+SAVE_LOCAL_MODE=false
 ARG_REPO=""
 ARG_BRANCH=""
 ARG_REMOTE=""
@@ -22,6 +23,8 @@ usage() {
 Usage: sync_repo_from_git.sh [options]
   (no options)           interactive menu
   --auto                 non-interactive update using the saved settings
+  --save-local           commit and push local server changes to GitHub (interactive;
+                         never used by --auto)
   --install              non-interactive installation of a repository into this folder
     --repo URL           repository URL (https://... or git@host:owner/name.git)
     --branch NAME        branch (default: saved one, then main/master)
@@ -43,6 +46,7 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         --auto) AUTO_MODE=true ;;
+        --save-local) SAVE_LOCAL_MODE=true ;;
         --install) INSTALL_MODE=true; AUTO_MODE=true ;;
         --repo) ARG_REPO="${2:-}"; shift ;;
         --branch) ARG_BRANCH="${2:-}"; shift ;;
@@ -59,6 +63,10 @@ done
 if [[ "${AUTO_MODE}" == true ]]; then
     # Без терминала Git не должен ждать ввода логина и пароля.
     export GIT_TERMINAL_PROMPT=0
+fi
+if [[ "${SAVE_LOCAL_MODE}" == true && "${AUTO_MODE}" == true ]]; then
+    echo "Error: --save-local cannot be combined with --auto or --install. --auto never commits or pushes." >&2
+    exit 2
 fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -85,6 +93,10 @@ AUTH_USERNAME=""
 AUTH_SECRET=""
 SSH_PRIVATE_KEY=""
 SSH_PRIVATE_KEY_PATH=""
+PUSH_AUTH_MODE=""
+PUSH_SSH_PRIVATE_KEY=""
+PUSH_SSH_PRIVATE_KEY_PATH=""
+PUSH_AUTH_SECRET=""
 ASKPASS_FILE=""
 SSH_WRAPPER_FILE=""
 UPDATE_TEMP_FILE=""
@@ -412,22 +424,34 @@ ensure_local_files_are_excluded() {
 
     mkdir -p -- "$(dirname -- "${exclude_file}")"
     touch "${exclude_file}"
-    for protected_file in \
-        "${SCRIPT_FILE}" \
-        "${CONFIG_FILE}" \
-        "${PROJECT_CONFIG_DIR}/.sync-repo-ssh.*" \
-        "${PROJECT_CONFIG_DIR}/.sync-repo-askpass.*" \
-        "${PROJECT_CONFIG_DIR}/.sync-repo-gh.*" \
-        "${PROJECT_CONFIG_DIR}/bin/gh" \
-        "${PROJECT_CONFIG_DIR}/sync_repo_deploy_key" \
-        "${PROJECT_CONFIG_DIR}/sync_repo_deploy_key.pub" \
-        "${PROJECT_CONFIG_DIR}/github_actions_deploy_key.pub" \
-        "${PROJECT_CONFIG_DIR}/sync_repo_known_hosts" \
-        "${PROJECT_CONFIG_DIR}/post_deploy.env" \
-        "${PROJECT_CONFIG_DIR}/github_actions_deploy.workflow.yml" \
-        "${PROJECT_CONFIG_DIR}/lang/*" \
-        "${PROJECT_CONFIG_DIR}/backup-*" \
-        "${PROJECT_CONFIG_DIR}/.htaccess"; do
+    local -a protected_files=(
+        "${SCRIPT_FILE}"
+        "${CONFIG_FILE}"
+        "${PROJECT_CONFIG_DIR}/.sync-repo-ssh.*"
+        "${PROJECT_CONFIG_DIR}/.sync-repo-askpass.*"
+        "${PROJECT_CONFIG_DIR}/.sync-repo-gh.*"
+        "${PROJECT_CONFIG_DIR}/bin/gh"
+        "${PROJECT_CONFIG_DIR}/sync_repo_deploy_key"
+        "${PROJECT_CONFIG_DIR}/sync_repo_deploy_key.pub"
+        "${PROJECT_CONFIG_DIR}/sync_repo_push_key"
+        "${PROJECT_CONFIG_DIR}/sync_repo_push_key.pub"
+        "${PROJECT_CONFIG_DIR}/github_actions_deploy_key.pub"
+        "${PROJECT_CONFIG_DIR}/sync_repo_known_hosts"
+        "${PROJECT_CONFIG_DIR}/post_deploy.env"
+        "${PROJECT_CONFIG_DIR}/github_actions_deploy.workflow.yml"
+        "${PROJECT_CONFIG_DIR}/lang/*"
+        "${PROJECT_CONFIG_DIR}/backup-*"
+        "${PROJECT_CONFIG_DIR}/.htaccess"
+    )
+    if [[ -n "${PUSH_SSH_PRIVATE_KEY}" ]]; then
+        if [[ "${PUSH_SSH_PRIVATE_KEY}" == /* ]]; then
+            protected_files+=("${PUSH_SSH_PRIVATE_KEY}" "${PUSH_SSH_PRIVATE_KEY}.pub")
+        else
+            protected_files+=("${PROJECT_CONFIG_DIR}/${PUSH_SSH_PRIVATE_KEY}"
+                "${PROJECT_CONFIG_DIR}/${PUSH_SSH_PRIVATE_KEY}.pub")
+        fi
+    fi
+    for protected_file in "${protected_files[@]}"; do
         [[ "${protected_file}" == "${REPO_DIR}/"* ]] || continue
         # В репозитории инструмента языковые пакеты отслеживаются Git.
         if [[ "${protected_file}" == */lang/'*' ]] && is_tool_repository; then continue; fi
@@ -454,6 +478,9 @@ load_config() {
             AUTH_USERNAME) AUTH_USERNAME="${value}" ;;
             AUTH_SECRET) AUTH_SECRET="${value}" ;;
             SSH_PRIVATE_KEY) SSH_PRIVATE_KEY="${value}" ;;
+            PUSH_AUTH_MODE) PUSH_AUTH_MODE="${value}" ;;
+            PUSH_SSH_PRIVATE_KEY) PUSH_SSH_PRIVATE_KEY="${value}" ;;
+            PUSH_AUTH_SECRET) PUSH_AUTH_SECRET="${value}" ;;
         esac
     done < "${CONFIG_FILE}"
 
@@ -489,6 +516,9 @@ save_config() {
         echo "$(t m028 "# BRANCH — branch to deploy on the server.")"
         echo "$(t m029 "# AUTH_SECRET — PAT or password; keep this file with 600 permissions only.")"
         echo "$(t m030 "# SYNC_REPO_LANG — interface language: en or ru.")"
+        echo "$(t m283 "# PUSH_AUTH_MODE — separate write access for pushing server edits: ssh or token.")"
+        echo "$(t m284 "# PUSH_SSH_PRIVATE_KEY — separate SSH key for push; never the read-only Deploy Key.")"
+        echo "$(t m285 "# PUSH_AUTH_SECRET — PAT with Contents: Read and write; keep this file with 600 permissions.")"
         printf 'REPOSITORY_URL=%s\n' "${REPOSITORY_URL}"
         printf 'REMOTE=%s\n' "${REMOTE}"
         printf 'BRANCH=%s\n' "${BRANCH}"
@@ -496,6 +526,9 @@ save_config() {
         printf 'AUTH_USERNAME=%s\n' "${AUTH_USERNAME}"
         printf 'AUTH_SECRET=%s\n' "${AUTH_SECRET}"
         printf 'SSH_PRIVATE_KEY=%s\n' "${SSH_PRIVATE_KEY}"
+        printf 'PUSH_AUTH_MODE=%s\n' "${PUSH_AUTH_MODE}"
+        printf 'PUSH_SSH_PRIVATE_KEY=%s\n' "${PUSH_SSH_PRIVATE_KEY}"
+        printf 'PUSH_AUTH_SECRET=%s\n' "${PUSH_AUTH_SECRET}"
         printf 'SYNC_REPO_LANG=%s\n' "${LANGUAGE_CODE}"
     } > "${CONFIG_FILE}"
     chmod 600 "${CONFIG_FILE}"
@@ -507,6 +540,63 @@ resolve_ssh_private_key() {
     else
         SSH_PRIVATE_KEY_PATH="${PROJECT_CONFIG_DIR}/${SSH_PRIVATE_KEY}"
     fi
+}
+
+# Write access uses a separate key. Falling back to the read-only Deploy Key
+# would make push fail on servers where the key has no Allow write access.
+resolve_push_ssh_key() {
+    if [[ "${PUSH_SSH_PRIVATE_KEY}" == /* ]]; then
+        PUSH_SSH_PRIVATE_KEY_PATH="${PUSH_SSH_PRIVATE_KEY}"
+    else
+        PUSH_SSH_PRIVATE_KEY_PATH="${PROJECT_CONFIG_DIR}/${PUSH_SSH_PRIVATE_KEY}"
+    fi
+}
+
+# HTTPS address of the same repository for token push: git@host:owner/repo.git
+# and ssh://git@host/owner/repo.git become https://host/owner/repo.git.
+repository_url_to_https() {
+    local url="$1" rest host path
+
+    case "${url}" in
+        https://*|http://*) printf '%s\n' "${url}" ;;
+        ssh://*)
+            rest="${url#ssh://}"
+            rest="${rest#*@}"
+            host="${rest%%/*}"
+            host="${host%%:*}"
+            path="${rest#*/}"
+            printf 'https://%s/%s\n' "${host}" "${path}"
+            ;;
+        *@*:*)
+            host="${url#*@}"
+            host="${host%%:*}"
+            path="${url#*:}"
+            printf 'https://%s/%s\n' "${host}" "${path}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# SSH address of the same repository for push with a separate key.
+repository_url_to_ssh() {
+    local url="$1" rest host path
+
+    case "${url}" in
+        ssh://*|*@*:*) printf '%s\n' "${url}" ;;
+        https://*|http://*)
+            rest="${url#*://}"
+            rest="${rest#*@}"
+            host="${rest%%/*}"
+            host="${host%%:*}"
+            path="${rest#*/}"
+            printf 'git@%s:%s\n' "${host}" "${path}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
 }
 
 convert_repository_url_to_ssh() {
@@ -1548,6 +1638,9 @@ WORKFLOW
 prepare_askpass() {
     # Shared hosting often mounts /tmp with noexec. Git executes this helper,
     # so keep it beside the local configuration and exclude it from Git.
+    if [[ -n "${ASKPASS_FILE}" && -f "${ASKPASS_FILE}" ]]; then
+        rm -f -- "${ASKPASS_FILE}"
+    fi
     ASKPASS_FILE="$(mktemp "${PROJECT_CONFIG_DIR}/.sync-repo-askpass.XXXXXX")"
     {
         echo '#!/usr/bin/env bash'
@@ -1585,6 +1678,9 @@ prepare_ssh_wrapper() {
         echo "$(t m274 "Old OpenSSH: StrictHostKeyChecking=accept-new is not supported, using ${host_checking}.")" >&2
     fi
 
+    if [[ -n "${SSH_WRAPPER_FILE}" && -f "${SSH_WRAPPER_FILE}" ]]; then
+        rm -f -- "${SSH_WRAPPER_FILE}"
+    fi
     SSH_WRAPPER_FILE="$(mktemp "${PROJECT_CONFIG_DIR}/.sync-repo-ssh.XXXXXX")"
     {
         echo '#!/usr/bin/env bash'
@@ -1685,6 +1781,402 @@ show_sync_status() {
     echo
 }
 
+# Runs a Git command that reads the remote, using only the read credentials
+# (the deploy key or token). The write key is never used for fetching.
+remote_read_command() {
+    local url="$1"
+    shift
+    case "${AUTH_MODE}" in
+        ssh)
+            resolve_ssh_private_key
+            prepare_ssh_wrapper
+            (
+                export SYNC_SSH_PRIVATE_KEY="${SSH_PRIVATE_KEY_PATH}"
+                export GIT_SSH="${SSH_WRAPPER_FILE}"
+                unset GIT_SSH_COMMAND
+                git "$@"
+            )
+            ;;
+        token|basic)
+            if [[ "${url}" == https://* ]]; then
+                prepare_askpass
+                SYNC_GIT_USERNAME="${AUTH_USERNAME}" \
+                SYNC_GIT_PASSWORD="${AUTH_SECRET}" \
+                GIT_ASKPASS="${ASKPASS_FILE}" \
+                GIT_ASKPASS_REQUIRE=force \
+                GIT_TERMINAL_PROMPT=0 \
+                git -c credential.helper= "$@"
+            else
+                git "$@"
+            fi
+            ;;
+        *)
+            GIT_TERMINAL_PROMPT=0 git "$@"
+            ;;
+    esac
+}
+
+# Write access must be configured separately: the read-only Deploy Key is not
+# reused for push. Local and file:// remotes need no GitHub credentials.
+push_write_access_ready() {
+    local url="$1" scheme key_ok=false token_ok=false
+
+    if [[ "${PUSH_AUTH_MODE}" == ssh && -n "${PUSH_SSH_PRIVATE_KEY}" ]]; then
+        resolve_push_ssh_key
+        [[ -f "${PUSH_SSH_PRIVATE_KEY_PATH}" ]] && key_ok=true
+        # Never reuse the read-only Deploy Key even if it was configured by mistake.
+        if [[ -n "${SSH_PRIVATE_KEY}" ]]; then
+            resolve_ssh_private_key
+            if [[ "${PUSH_SSH_PRIVATE_KEY_PATH}" == "${SSH_PRIVATE_KEY_PATH}" ]]; then
+                key_ok=false
+            fi
+        fi
+    fi
+    if [[ "${PUSH_AUTH_MODE}" == token && -n "${PUSH_AUTH_SECRET}" ]]; then
+        token_ok=true
+    fi
+
+    case "${url}" in
+        *://*)
+            scheme="${url%%://*}"
+            case "${scheme}" in
+                https|http) [[ "${key_ok}" == true || "${token_ok}" == true ]] ;;
+                ssh) [[ "${key_ok}" == true || "${token_ok}" == true ]] ;;
+                file) return 0 ;;
+                *) [[ "${token_ok}" == true ]] ;;
+            esac
+            ;;
+        *@*:*)
+            [[ "${key_ok}" == true || "${token_ok}" == true ]]
+            ;;
+        *)
+            # A local path or another non-network remote needs no auth.
+            return 0
+            ;;
+    esac
+}
+
+# Creates a separate push key or saves a PAT. Secrets are only written to the
+# 600 config file and are never printed. Returns 0 only when push may continue.
+configure_push_access() {
+    local branch="$1" choice token key_path key_comment
+
+    echo
+    print_heading "$(t m308 "Push access to GitHub is not configured.")"
+    echo "$(t m309 "The Deploy Key used for deployment may be read-only: it is never used for push.")"
+    echo "$(t m310 "1) Create a separate SSH key for push (recommended)")"
+    echo "$(t m311 "2) Enter a GitHub Personal Access Token (PAT) with Contents: Read and write")"
+    echo "$(t m312 "3) Cancel and change nothing")"
+    if ! IFS= read -r -p "$(t m044 "Choose an option [1]: ")" choice; then
+        choice="3"
+    fi
+    choice="${choice:-1}"
+
+    case "${choice}" in
+        1)
+            if ! command -v ssh-keygen >/dev/null 2>&1; then
+                print_warning "$(t m316 "Error: could not create the push SSH key.")" >&2
+                return 1
+            fi
+            PUSH_SSH_PRIVATE_KEY="${PUSH_SSH_PRIVATE_KEY:-sync_repo_push_key}"
+            resolve_push_ssh_key
+            if [[ -n "${SSH_PRIVATE_KEY}" ]]; then
+                resolve_ssh_private_key
+                if [[ "${PUSH_SSH_PRIVATE_KEY_PATH}" == "${SSH_PRIVATE_KEY_PATH}" ]]; then
+                    # Never reuse the read-only Deploy Key for push.
+                    PUSH_SSH_PRIVATE_KEY="sync_repo_push_key"
+                    resolve_push_ssh_key
+                fi
+            fi
+            key_path="${PUSH_SSH_PRIVATE_KEY_PATH}"
+            key_comment="push-key:$(hostname):${branch}"
+            if [[ ! -f "${key_path}" ]]; then
+                if ! ssh-keygen -q -t ed25519 -C "${key_comment}" -f "${key_path}" -N ""; then
+                    print_warning "$(t m316 "Error: could not create the push SSH key.")" >&2
+                    return 1
+                fi
+            elif [[ ! -f "${key_path}.pub" ]]; then
+                ssh-keygen -y -f "${key_path}" > "${key_path}.pub"
+            fi
+            chmod 600 "${key_path}"
+            chmod 644 "${key_path}.pub"
+            PUSH_AUTH_MODE="ssh"
+            PUSH_AUTH_SECRET=""
+            save_config
+            ensure_local_files_are_excluded || true
+            echo
+            echo "$(t m313 "Public push key:")"
+            echo "------------------------------------------------------------"
+            command cat "${key_path}.pub"
+            echo "------------------------------------------------------------"
+            echo "$(t m314 "Add this key to GitHub: Repository → Settings → Deploy keys → Add deploy key, and enable Allow write access.")"
+            echo "$(t m315 "Then run the save operation again. Nothing was committed.")"
+            return 1
+            ;;
+        2)
+            if ! IFS= read -r -s -p "$(t m317 "GitHub Personal Access Token (Contents: Read and write): ")" token; then
+                token=""
+            fi
+            echo
+            token="${token//[[:space:]]/}"
+            if [[ -z "${token}" ]]; then
+                print_warning "$(t m318 "Error: the token cannot be empty. Nothing was changed.")" >&2
+                return 1
+            fi
+            PUSH_AUTH_MODE="token"
+            PUSH_AUTH_SECRET="${token}"
+            PUSH_SSH_PRIVATE_KEY=""
+            save_config
+            echo "$(t m319 "Push access saved in ${CONFIG_FILE} with 600 permissions. The token is never printed.")"
+            return 0
+            ;;
+        *)
+            echo "$(t m320 "Push access is not configured. Nothing was committed or pushed.")"
+            return 1
+            ;;
+    esac
+}
+
+# Ordinary push only: no --force, no +refspec. A separate key or PAT is used.
+push_with_write_access() {
+    local branch="$1" remote_url="$2" https_url push_url
+
+    # A local path or another non-network remote needs no extra credentials:
+    # keep the configured remote name and never rewrite it.
+    case "${remote_url}" in
+        http://*|https://*|ssh://*|*@*:*)
+            ;;
+        *)
+            git push "${REMOTE}" "${branch}"
+            return
+            ;;
+    esac
+
+    case "${PUSH_AUTH_MODE}" in
+        ssh)
+            resolve_push_ssh_key
+            prepare_ssh_wrapper
+            push_url="${remote_url}"
+            if [[ "${remote_url}" == http://* || "${remote_url}" == https://* ]]; then
+                if ! push_url="$(repository_url_to_ssh "${remote_url}")"; then
+                    print_warning "$(t m321 "Error: could not determine the repository URL for push.")" >&2
+                    return 1
+                fi
+            fi
+            (
+                export SYNC_SSH_PRIVATE_KEY="${PUSH_SSH_PRIVATE_KEY_PATH}"
+                export GIT_SSH="${SSH_WRAPPER_FILE}"
+                unset GIT_SSH_COMMAND
+                git push "${push_url}" "${branch}"
+            )
+            ;;
+        token)
+            if ! https_url="$(repository_url_to_https "${remote_url}")"; then
+                print_warning "$(t m321 "Error: could not determine the repository URL for push.")" >&2
+                return 1
+            fi
+            prepare_askpass
+            SYNC_GIT_USERNAME="x-access-token" \
+            SYNC_GIT_PASSWORD="${PUSH_AUTH_SECRET}" \
+            GIT_ASKPASS="${ASKPASS_FILE}" \
+            GIT_ASKPASS_REQUIRE=force \
+            GIT_TERMINAL_PROMPT=0 \
+            git -c credential.helper= push "${https_url}" "HEAD:refs/heads/${branch}"
+            ;;
+        *)
+            git push "${REMOTE}" "${branch}"
+            ;;
+    esac
+}
+
+# Shows the server state and commits tracked edits, optionally including
+# explicitly confirmed untracked files, then rebases onto the fetched remote
+# branch and pushes without force. On failure nothing is rolled back.
+save_local_changes() {
+    local branch remote_url remote_ref today default_comment choice local_comment untracked_file
+    local has_tracked=false has_unpushed=false untracked_ok=false
+    local -a untracked=()
+
+    echo
+    print_heading "$(t m276 "Saving local server changes to GitHub")"
+
+    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+        || ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+        print_warning "$(t m277 "Error: this operation needs a Git repository with a checked-out branch.")" >&2
+        return 1
+    fi
+    branch="$(git symbolic-ref --quiet --short HEAD || true)"
+    if [[ -z "${branch}" ]]; then
+        print_warning "$(t m277 "Error: this operation needs a Git repository with a checked-out branch.")" >&2
+        return 1
+    fi
+    remote_url="$(git_remote_url "${REMOTE}" 2>/dev/null || true)"
+    if [[ -z "${remote_url}" ]]; then
+        print_warning "$(t m321 "Error: could not determine the repository URL for push.")" >&2
+        return 1
+    fi
+    remote_ref="refs/remotes/${REMOTE}/${branch}"
+
+    # Inspect the local state before touching the network: if there is nothing
+    # to save, the operation must return immediately without asking for access.
+    while IFS= read -r -d '' untracked_file; do
+        untracked+=("${untracked_file}")
+    done < <(git ls-files --others --exclude-standard -z)
+    if ! git diff --quiet --ignore-submodules=none -- \
+        || ! git diff --cached --quiet --ignore-submodules=none --; then
+        has_tracked=true
+    fi
+    if ! git show-ref --verify --quiet "${remote_ref}" \
+        || ! git merge-base --is-ancestor HEAD "${remote_ref}"; then
+        has_unpushed=true
+    fi
+    if [[ "${has_tracked}" == false && "${has_unpushed}" == false && ${#untracked[@]} -eq 0 ]]; then
+        echo
+        echo "$(t m287 "Nothing to save: there are no uncommitted changes and no local commits to push.")"
+        return 0
+    fi
+
+    # Write credentials are only needed when there is actually something to
+    # save, and are checked before the fetch so nothing is changed without them.
+    if ! push_write_access_ready "${remote_url}"; then
+        configure_push_access "${branch}" || return 1
+    fi
+
+    echo "$(t m293 "Fetching the latest ${REMOTE}/${branch} before pushing...")"
+    if ! remote_read_command "${remote_url}" -c pack.threads=1 -c pack.windowMemory=32m \
+        fetch --prune "${REMOTE}"; then
+        print_warning "$(t m294 "Error: could not fetch ${REMOTE}/${branch}. Local edits are untouched.")" >&2
+        return 1
+    fi
+
+    echo
+    echo "$(t m278 "Current branch: ${branch}")"
+    echo "git status --short:"
+    git --no-pager status --short || true
+
+    echo
+    if git show-ref --verify --quiet "${remote_ref}"; then
+        if [[ -n "$(git --no-pager log --oneline "${remote_ref}..HEAD" 2>/dev/null || true)" ]]; then
+            echo "$(t m279 "Local commits not yet in ${REMOTE}/${branch}:")"
+            git --no-pager log --oneline "${remote_ref}..HEAD"
+        else
+            echo "$(t m280 "No local commits ahead of ${REMOTE}/${branch}.")"
+        fi
+    else
+        echo "$(t m281 "${REMOTE}/${branch} is not known yet; local commits are not compared.")"
+    fi
+
+    if ! git diff --quiet --ignore-submodules=none --; then
+        echo
+        echo "$(t m200 "Changes in the working files (relative to the index):")"
+        git --no-pager diff --no-ext-diff --no-textconv --ignore-submodules=none --
+    fi
+    if ! git diff --cached --quiet --ignore-submodules=none --; then
+        echo
+        echo "$(t m201 "Changes staged with git add (relative to HEAD):")"
+        git --no-pager diff --cached --no-ext-diff --no-textconv --ignore-submodules=none --
+    fi
+
+    if ! git diff --quiet --ignore-submodules=none -- \
+        || ! git diff --cached --quiet --ignore-submodules=none --; then
+        has_tracked=true
+    fi
+    if ! git show-ref --verify --quiet "${remote_ref}" \
+        || ! git merge-base --is-ancestor HEAD "${remote_ref}"; then
+        has_unpushed=true
+    fi
+
+    if (( ${#untracked[@]} > 0 )); then
+        echo
+        echo "$(t m282 "Untracked files (not added automatically):")"
+        printf '%s\n' "${untracked[@]}"
+    fi
+
+    if [[ "${has_tracked}" == false && "${has_unpushed}" == false && ${#untracked[@]} -eq 0 ]]; then
+        echo
+        echo "$(t m287 "Nothing to save: there are no uncommitted changes and no local commits to push.")"
+        return 0
+    fi
+
+
+    if (( ${#untracked[@]} > 0 )); then
+        if ! IFS= read -r -p "$(t m288 "Add these untracked files to the commit? [y/N]: ")" choice; then
+            choice=""
+        fi
+        case "${choice}" in
+            y|Y|yes|Yes|YES|д|Д|да|Да|ДА) untracked_ok=true ;;
+            *) untracked_ok=false ;;
+        esac
+    fi
+
+    if [[ "${has_tracked}" == false && "${untracked_ok}" == false && "${has_unpushed}" == false ]]; then
+        echo "$(t m287 "Nothing to save: there are no uncommitted changes and no local commits to push.")"
+        return 0
+    fi
+
+    if [[ "${has_tracked}" == true || "${untracked_ok}" == true ]]; then
+        today="$(date +%Y-%m-%d)"
+        default_comment="$(t m289 "server: changes on the server ${today}")"
+        if ! IFS= read -r -p "$(t m290 "Commit comment [${default_comment}]: ")" choice; then
+            choice=""
+        fi
+        local_comment="${choice:-${default_comment}}"
+    fi
+
+    if [[ "${has_tracked}" == true ]]; then
+        if ! git add -u -- .; then
+            print_warning "$(t m291 "Error: could not stage the changes.")" >&2
+            return 1
+        fi
+    fi
+    if [[ "${untracked_ok}" == true ]]; then
+        if ! git add -- "${untracked[@]}"; then
+            print_warning "$(t m291 "Error: could not stage the changes.")" >&2
+            return 1
+        fi
+    fi
+
+    if ! git diff --cached --quiet --ignore-submodules=none --; then
+        if ! git commit -m "${local_comment}"; then
+            print_warning "$(t m292 "Error: could not commit the changes.")" >&2
+            return 1
+        fi
+    elif [[ "${has_tracked}" == true || "${untracked_ok}" == true ]]; then
+        echo "$(t m287 "Nothing to save: there are no uncommitted changes and no local commits to push.")"
+    fi
+
+    if git show-ref --verify --quiet "${remote_ref}" \
+        && ! git merge-base --is-ancestor "${remote_ref}" HEAD; then
+        echo "$(t m295 "Rebasing local commits onto ${REMOTE}/${branch}...")"
+        if ! GIT_EDITOR=true git rebase "${remote_ref}"; then
+            print_warning "$(t m296 "Rebase stopped with a conflict. Your server changes are kept; nothing was pushed.")" >&2
+            echo "$(t m297 "Diagnostics and safe continuation:")"
+            echo "$(t m298 "  git status")"
+            echo "$(t m299 "  git rebase --continue")"
+            echo "$(t m300 "  git rebase --abort")"
+            echo "$(t m301 "No automatic rollback was performed. Resolve the conflict, then run the script again.")"
+            return 1
+        fi
+    fi
+
+    if git show-ref --verify --quiet "${remote_ref}" \
+        && git merge-base --is-ancestor HEAD "${remote_ref}"; then
+        echo "$(t m287 "Nothing to save: there are no uncommitted changes and no local commits to push.")"
+        return 0
+    fi
+
+    echo "$(t m302 "Pushing ${branch} to ${REMOTE}...")"
+    if ! push_with_write_access "${branch}" "${remote_url}"; then
+        print_warning "$(t m303 "Error: push failed. No force-push was used and local commits are kept.")" >&2
+        echo "$(t m304 "Check the state and retry:")"
+        echo "$(t m305 "  git log --oneline ${REMOTE}/${branch}..HEAD")"
+        echo "$(t m306 "  git push ${REMOTE} ${branch}")"
+        return 1
+    fi
+    echo "$(t m307 "Done: changes were committed and pushed to ${REMOTE}/${branch}.")"
+    return 0
+}
+
 cd "${REPO_DIR}"
 
 if ! command -v git >/dev/null 2>&1; then
@@ -1769,6 +2261,17 @@ if [[ -e "${REPO_DIR}/.git" ]] && git rev-parse --is-inside-work-tree >/dev/null
         REMOTE_IS_CONFIGURED=true
         DETECTED_REPOSITORY_URL="$(git_remote_url "${REMOTE}")"
     fi
+fi
+
+# Standalone save without the interactive setup wizard. This runs before any
+# prompts so a missing configuration is reported without changing anything.
+if [[ "${SAVE_LOCAL_MODE}" == true ]]; then
+    if [[ "${GIT_IS_CONFIGURED}" != true ]]; then
+        echo "$(t m322 "Error: --save-local needs a configured Git repository. Run the script interactively first.")" >&2
+        exit 1
+    fi
+    save_local_changes || exit $?
+    exit 0
 fi
 
 if [[ -n "${GIT_REPOSITORY_URL:-}" ]]; then
@@ -1869,6 +2372,7 @@ if [[ "${AUTO_MODE}" == false ]]; then
         echo "$(t m173 "3) Set up auto-deploy via GitHub Actions")"
         echo "$(t m174 "4) Change language")"
         echo "$(t m175 "5) Cancel")"
+        echo "$(t m275 "6) Save local server changes to GitHub")"
         printf "$(t m176 "Choose an option [5]: ")"
         IFS= read -r CONFIRM
         printf '\n'
@@ -1890,8 +2394,11 @@ if [[ "${AUTO_MODE}" == false ]]; then
                 echo "$(t m177 "Cancelled.")"
                 exit 0
                 ;;
+            6)
+                save_local_changes || true
+                ;;
             *)
-                echo "$(t m178 "Error: enter a number from 1 to 5.")"
+                echo "$(t m178 "Error: enter a number from 1 to 6.")"
                 ;;
         esac
     done

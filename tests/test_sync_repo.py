@@ -15,6 +15,15 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".deploy/sync_repo_from_git.sh"
+NEWER_VERSION = "99.0.0"
+
+
+def script_version():
+    """Return SCRIPT_VERSION from the tested script."""
+    match = re.search(r'^SCRIPT_VERSION="([^"]+)"', SCRIPT.read_text(), re.MULTILINE)
+    if not match:
+        raise AssertionError("SCRIPT_VERSION not found in the script")
+    return match.group(1)
 
 
 def script_with_version(version):
@@ -102,6 +111,23 @@ class SyncRepoTest(unittest.TestCase):
     def interactive_deploy(self, project, answer, env=None):
         return self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
                             env=env or self.env, check=False, input="1\n" + answer)
+
+    def project_at_remote_head(self, name="save-project"):
+        project = self.fixture(name=name)
+        self.git(project, "reset", "--hard", "origin/main")
+        self.git(project, "config", "user.email", "server@example.invalid")
+        self.git(project, "config", "user.name", "Server")
+        # The fixture keeps a server-only .htaccess as an untracked runtime file;
+        # remove it so the save-flow tests exercise only their own untracked files.
+        (project / "public_html/.htaccess").unlink(missing_ok=True)
+        return project
+
+    def save_menu(self, project, answers, env=None):
+        return self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
+                            env=env or self.env, check=False, input=answers)
+
+    def remote_file(self, path, branch="main"):
+        return self.git(self.remote, "show", f"{branch}:{path}")
 
     def test_confirmation_restores_repo_and_backs_up_worktree_and_index(self):
         project = self.fixture()
@@ -500,6 +526,163 @@ class SyncRepoTest(unittest.TestCase):
         self.assertNotEqual(self.deploy(project).returncode, 0)
         self.assertEqual(self.git(project, "rev-parse", "HEAD"), head)
 
+    # ---- Сохранение серверных правок в GitHub (пункт 6) ----
+    def test_save_local_commits_tracked_change_and_pushes(self):
+        project = self.project_at_remote_head()
+        local_file = project / "public_html/include/app.php"
+        local_file.write_text("server fix\n")
+        result = self.save_menu(project, "6\nmy server fix\n5\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.remote_file("public_html/include/app.php"), "server fix")
+        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s"), "my server fix")
+        self.assertEqual(local_file.read_text(), "server fix\n")
+
+    def test_save_local_commits_staged_and_unstaged_changes_together(self):
+        project = self.project_at_remote_head()
+        local_file = project / "public_html/include/app.php"
+        local_file.write_text("staged version\n")
+        self.git(project, "add", "public_html/include/app.php")
+        local_file.write_text("working version\n")
+        result = self.save_menu(project, "6\n\n5\n")  # пустой комментарий = значение по умолчанию
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.remote_file("public_html/include/app.php"), "working version")
+        self.assertIn("server: правки на сервере ", self.git(self.remote, "log", "-1", "--format=%s"))
+
+    def test_save_local_does_not_add_untracked_file_without_confirmation(self):
+        project = self.project_at_remote_head()
+        (project / "public_html/include/app.php").write_text("tracked edit\n")
+        new_file = project / "public_html/local-only.php"
+        new_file.write_text("local addition\n")
+        result = self.save_menu(project, "6\nn\nrefuse new file\n5\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.remote_file("public_html/include/app.php"), "tracked edit")
+        self.assertEqual(self.save_remote_has(new_file), False)
+        self.assertTrue(new_file.exists())
+
+    def test_save_local_adds_confirmed_untracked_file(self):
+        project = self.project_at_remote_head()
+        new_file = project / "public_html/local-only.php"
+        new_file.write_text("local addition\n")
+        result = self.save_menu(project, "6\ny\nadd new file\n5\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.remote_file("public_html/local-only.php"), "local addition")
+
+    def test_save_local_without_changes_reports_and_returns_to_menu(self):
+        project = self.project_at_remote_head()
+        before = self.git(project, "rev-parse", "HEAD")
+        result = self.save_menu(project, "6\n5\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Нечего сохранять", result.stdout)
+        self.assertEqual(self.git(project, "rev-parse", "HEAD"), before)
+        self.assertEqual(self.remote_file("public_html/include/app.php"), "new")
+
+    def test_save_local_rebase_conflict_keeps_server_edits(self):
+        project = self.project_at_remote_head()
+        local_file = project / "public_html/include/app.php"
+        local_file.write_text("local server value\n")
+        self.git(project, "add", "public_html/include/app.php")
+        self.git(project, "commit", "-m", "Local server commit")
+        local_sha = self.git(project, "rev-parse", "HEAD")
+        # The remote moves on independently and changes the same line.
+        (self.source / "public_html/include/app.php").write_text("remote conflict value\n")
+        self.git(self.source, "add", "public_html/include/app.php")
+        self.git(self.source, "commit", "-m", "Remote conflict")
+        self.git(self.source, "push")
+        result = self.save_menu(project, "6\n5\n")
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn("Rebase остановлен из-за конфликта", out)
+        self.assertIn("git status", out)
+        self.assertIn("git rebase --continue", out)
+        self.assertIn("git rebase --abort", out)
+        self.assertIn("Автоматического отката не было", out)
+        # The local commit is still present and the remote was not updated.
+        self.assertEqual(self.git(project, "show", local_sha + ":public_html/include/app.php"),
+                         "local server value")
+        self.assertEqual(self.remote_file("public_html/include/app.php"), "remote conflict value")
+        self.assertTrue((project / ".git/rebase-merge").exists()
+                        or (project / ".git/rebase-apply").exists())
+        self.assertNotEqual(self.git(project, "rev-parse", "HEAD"), local_sha)
+
+    def test_save_local_push_failure_keeps_commits_and_does_not_force(self):
+        project = self.project_at_remote_head()
+        local_file = project / "public_html/include/app.php"
+        local_file.write_text("server fix\n")
+        hook = self.remote / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\necho 'push rejected by test' >&2\nexit 1\n")
+        hook.chmod(0o755)
+        result = self.save_menu(project, "6\nserver fix\n5\n")
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn("push не удался", out)
+        self.assertIn("Force-push не использовался", out)
+        self.assertIn("git push", out)
+        self.assertEqual(local_file.read_text(), "server fix\n")
+        self.assertEqual(self.git(project, "log", "-1", "--format=%s"), "server fix")
+        self.assertEqual(self.remote_file("public_html/include/app.php"), "new")
+
+    def test_save_local_requires_separate_write_access(self):
+        project = self.project_at_remote_head()
+        (project / "public_html/include/app.php").write_text("server fix\n")
+        self.git(project, "remote", "set-url", "origin", "git@github.com:acme/site.git")
+        result = self.save_menu(project, "6\n3\n5\n")
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn("Доступ на запись в GitHub не настроен", out)
+        self.assertIn("read-only", out)
+        self.assertIn("Ничего не закоммичено и не отправлено", out)
+        self.assertEqual((project / "public_html/include/app.php").read_text(), "server fix\n")
+        self.assertEqual(self.git(project, "status", "--porcelain", "--",
+                                  "public_html/include/app.php"),
+                         "M public_html/include/app.php")
+
+    def test_save_local_command_returns_nonzero_on_push_failure(self):
+        project = self.project_at_remote_head()
+        local_file = project / "public_html/include/app.php"
+        local_file.write_text("server fix\n")
+        hook = self.remote / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", "--save-local",
+                              cwd=project, env=self.env, check=False, input="server fix\n")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("push не удался", result.stdout + result.stderr)
+        self.assertEqual(local_file.read_text(), "server fix\n")
+        self.assertEqual(self.remote_file("public_html/include/app.php"), "new")
+
+    def test_save_local_and_auto_are_mutually_exclusive(self):
+        project = self.project_at_remote_head()
+        result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", "--auto", "--save-local",
+                              cwd=project, env=self.env, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("cannot be combined", result.stderr)
+
+    def test_save_local_command_requires_configured_repository(self):
+        project = self.fixture(name="not-a-repo", fresh=True)
+        result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", "--save-local",
+                              cwd=project, env=self.env, check=False, input="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("нужен настроенный Git-репозиторий", result.stdout + result.stderr)
+
+    def test_auto_mode_does_not_offer_or_run_save_operation(self):
+        project = self.fixture()
+        local_file = project / "public_html/include/app.php"
+        local_file.write_text("local edit\n")
+        head = self.git(project, "rev-parse", "HEAD")
+        result = self.deploy(project)
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Сохранить локальные изменения", out)
+        self.assertNotIn("Saving local server changes", out)
+        self.assertEqual(self.git(project, "rev-parse", "HEAD"), head)
+        self.assertEqual(local_file.read_text(), "local edit\n")
+        self.assertEqual(self.remote_file("public_html/include/app.php"), "new")
+
+    def save_remote_has(self, path, branch="main"):
+        result = self.run_cmd("git", "cat-file", "-e", f"{branch}:{path}",
+                              cwd=self.remote, check=False)
+        return result.returncode == 0
+
     def test_path_collisions_preserve_untracked_and_ignored_files(self):
         for ignored in (False, True):
             with self.subTest(ignored=ignored):
@@ -533,7 +716,7 @@ class SyncRepoTest(unittest.TestCase):
     def test_confirmed_self_update_restarts_new_script(self):
         project = self.fixture()
         payload = self.root / "updated.sh"
-        payload.write_text(script_with_version("1.9.2").replace(
+        payload.write_text(script_with_version(NEWER_VERSION).replace(
             "set -Eeuo pipefail", 'set -Eeuo pipefail\nprintf \'%s\\n\' "$*" > "$UPDATE_MARKER"', 1))
         env = self.mock_curl(payload)
         marker = self.root / "update-marker"
@@ -550,7 +733,7 @@ class SyncRepoTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 project = self.fixture(name="skip-update-" + str(len(list(self.root.glob('skip-update-*')))))
                 payload = self.root / "new-version.sh"
-                payload.write_text(script_with_version("1.9.2"))
+                payload.write_text(script_with_version(NEWER_VERSION))
                 env = self.mock_curl(payload)
                 result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
                                       env=env, check=False, input=answer + "1\n")
@@ -564,16 +747,16 @@ class SyncRepoTest(unittest.TestCase):
     def test_auto_mode_reports_update_without_installing_or_waiting(self):
         project = self.fixture()
         payload = self.root / "new-version.sh"
-        payload.write_text(script_with_version("1.9.2"))
+        payload.write_text(script_with_version(NEWER_VERSION))
         result = self.deploy(project, self.mock_curl(payload))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("1.9.1", result.stdout)
+        self.assertIn(script_version(), result.stdout)
         self.assertEqual((project / ".deploy/sync_repo_from_git.sh").read_text(), SCRIPT.read_text())
         self.assertEqual((project / "public_html/include/app.php").read_text(), "new\n")
         self.assert_runtime(project)
 
     def test_same_or_older_version_is_not_installed(self):
-        for version in ("1.9.1", "1.3.10"):
+        for version in (script_version(), "1.3.10"):
             with self.subTest(version=version):
                 project = self.fixture(name="version-" + version)
                 payload = self.root / "other-version.sh"
@@ -588,7 +771,7 @@ class SyncRepoTest(unittest.TestCase):
     def test_eof_at_update_prompt_does_not_install_download(self):
         project = self.fixture()
         payload = self.root / "new-version.sh"
-        payload.write_text(script_with_version("1.9.2"))
+        payload.write_text(script_with_version(NEWER_VERSION))
         result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
                               env=self.mock_curl(payload), check=False, input="")
         self.assertNotEqual(result.returncode, 0)

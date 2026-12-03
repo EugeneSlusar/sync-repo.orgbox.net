@@ -349,8 +349,8 @@ L_m175='5) Отмена'
 L_m176='Выберите пункт [5]: '
 # en: Cancelled.
 L_m177='Отменено.'
-# en: Error: enter a number from 1 to 5.
-L_m178='Ошибка: введите число от 1 до 5.'
+# en: Error: enter a number from 1 to 6.
+L_m178='Ошибка: введите число от 1 до 6.'
 # en: Initializing Git repository...
 L_m179='Инициализация Git-репозитория...'
 # en: Adding remote ${REMOTE}...
@@ -542,3 +542,97 @@ L_m272='Строка ${hook_line_no} файла ${HOOK_ENV_FILE} пропуще�
 L_m273='Переменная ${hook_name} в ${HOOK_ENV_FILE} не разрешена и пропущена.'
 # en: Old OpenSSH: StrictHostKeyChecking=accept-new is not supported, using ${host_checking}.
 L_m274='Старый OpenSSH: опция StrictHostKeyChecking=accept-new не поддерживается, использую ${host_checking}.'
+# en: 6) Save local server changes to GitHub
+L_m275='6) Сохранить локальные изменения на сервере в GitHub'
+# en: Saving local server changes to GitHub
+L_m276='Сохранение локальных изменений с сервера в GitHub'
+# en: Error: this operation needs a Git repository with a checked-out branch.
+L_m277='Ошибка: для этой операции нужен Git-репозиторий с выбранной веткой.'
+# en: Current branch: ${branch}
+L_m278='Текущая ветка: ${branch}'
+# en: Local commits not yet in ${REMOTE}/${branch}:
+L_m279='Локальные коммиты, которых ещё нет в ${REMOTE}/${branch}:'
+# en: No local commits ahead of ${REMOTE}/${branch}.
+L_m280='Локальных коммитов сверх ${REMOTE}/${branch} нет.'
+# en: ${REMOTE}/${branch} is not known yet; local commits are not compared.
+L_m281='${REMOTE}/${branch} пока неизвестна; локальные коммиты не сравниваются.'
+# en: Untracked files (not added automatically):
+L_m282='Неотслеживаемые файлы (автоматически не добавляются):'
+# en: # PUSH_AUTH_MODE — separate write access for pushing server edits: ssh or token.
+L_m283='# PUSH_AUTH_MODE — отдельный доступ на запись для отправки серверных правок: ssh или token.'
+# en: # PUSH_SSH_PRIVATE_KEY — separate SSH key for push; never the read-only Deploy Key.
+L_m284='# PUSH_SSH_PRIVATE_KEY — отдельный SSH-ключ для push; не read-only Deploy Key.'
+# en: # PUSH_AUTH_SECRET — PAT with Contents: Read and write; keep this file with 600 permissions.
+L_m285='# PUSH_AUTH_SECRET — PAT с правами Contents: Read and write; храните файл только с правами 600.'
+# en: Nothing to save: there are no uncommitted changes and no local commits to push.
+L_m287='Нечего сохранять: нет незакоммиченных изменений и локальных коммитов для отправки.'
+# en: Add these untracked files to the commit? [y/N]:
+L_m288='Добавить перечисленные неотслеживаемые файлы в коммит? [y/N]: '
+# en: server: changes on the server ${today}
+L_m289='server: правки на сервере ${today}'
+# en: Commit comment [${default_comment}]:
+L_m290='Комментарий к коммиту [${default_comment}]: '
+# en: Error: could not stage the changes.
+L_m291='Ошибка: не удалось подготовить изменения к коммиту.'
+# en: Error: could not commit the changes.
+L_m292='Ошибка: не удалось создать коммит.'
+# en: Fetching the latest ${REMOTE}/${branch} before pushing...
+L_m293='Получение актуального состояния ${REMOTE}/${branch} перед отправкой...'
+# en: Error: could not fetch ${REMOTE}/${branch}. Local edits are untouched.
+L_m294='Ошибка: не удалось получить ${REMOTE}/${branch}. Локальные правки не тронуты.'
+# en: Rebasing local commits onto ${REMOTE}/${branch}...
+L_m295='Перебазирование локальных коммитов на ${REMOTE}/${branch}...'
+# en: Rebase stopped with a conflict. Your server changes are kept; nothing was pushed.
+L_m296='Rebase остановлен из-за конфликта. Серверные правки сохранены; ничего не отправлено.'
+# en: Diagnostics and safe continuation:
+L_m297='Диагностика и безопасное продолжение:'
+# en:   git status
+L_m298='  git status'
+# en:   git rebase --continue
+L_m299='  git rebase --continue'
+# en:   git rebase --abort
+L_m300='  git rebase --abort'
+# en: No automatic rollback was performed. Resolve the conflict, then run the script again.
+L_m301='Автоматического отката не было. Разрешите конфликт и запустите скрипт снова.'
+# en: Pushing ${branch} to ${REMOTE}...
+L_m302='Отправка ${branch} в ${REMOTE}...'
+# en: Error: push failed. No force-push was used and local commits are kept.
+L_m303='Ошибка: push не удался. Force-push не использовался, локальные коммиты сохранены.'
+# en: Check the state and retry:
+L_m304='Проверьте состояние и повторите:'
+# en:   git log --oneline ${REMOTE}/${branch}..HEAD
+L_m305='  git log --oneline ${REMOTE}/${branch}..HEAD'
+# en:   git push ${REMOTE} ${branch}
+L_m306='  git push ${REMOTE} ${branch}'
+# en: Done: changes were committed and pushed to ${REMOTE}/${branch}.
+L_m307='Готово: изменения закоммичены и отправлены в ${REMOTE}/${branch}.'
+# en: Push access to GitHub is not configured.
+L_m308='Доступ на запись в GitHub не настроен.'
+# en: The Deploy Key used for deployment may be read-only: it is never used for push.
+L_m309='Deploy Key для деплоя может быть read-only: он никогда не используется для push.'
+# en: 1) Create a separate SSH key for push (recommended)
+L_m310='1) Создать отдельный SSH-ключ для push (рекомендуется)'
+# en: 2) Enter a GitHub Personal Access Token (PAT) with Contents: Read and write
+L_m311='2) Ввести GitHub Personal Access Token (PAT) с правом Contents: Read and write'
+# en: 3) Cancel and change nothing
+L_m312='3) Отмена, ничего не менять'
+# en: Public push key:
+L_m313='Публичный ключ для push:'
+# en: Add this key to GitHub: Repository → Settings → Deploy keys → Add deploy key, and enable Allow write access.
+L_m314='Добавьте этот ключ в GitHub: Repository → Settings → Deploy keys → Add deploy key и включите Allow write access.'
+# en: Then run the save operation again. Nothing was committed.
+L_m315='Затем снова запустите сохранение. Коммит не создавался.'
+# en: Error: could not create the push SSH key.
+L_m316='Ошибка: не удалось создать SSH-ключ для push.'
+# en: GitHub Personal Access Token (Contents: Read and write):
+L_m317='GitHub Personal Access Token (Contents: Read and write): '
+# en: Error: the token cannot be empty. Nothing was changed.
+L_m318='Ошибка: токен не может быть пустым. Ничего не изменено.'
+# en: Push access saved in ${CONFIG_FILE} with 600 permissions. The token is never printed.
+L_m319='Доступ на запись сохранён в ${CONFIG_FILE} с правами 600. Токен нигде не печатается.'
+# en: Push access is not configured. Nothing was committed or pushed.
+L_m320='Доступ на запись не настроен. Ничего не закоммичено и не отправлено.'
+# en: Error: could not determine the repository URL for push.
+L_m321='Ошибка: не удалось определить URL репозитория для push.'
+# en: Error: --save-local needs a configured Git repository. Run the script interactively first.
+L_m322='Ошибка: для --save-local нужен настроенный Git-репозиторий. Сначала запустите скрипт интерактивно.'
