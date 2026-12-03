@@ -531,7 +531,7 @@ class SyncRepoTest(unittest.TestCase):
         project = self.project_at_remote_head()
         local_file = project / "public_html/include/app.php"
         local_file.write_text("server fix\n")
-        result = self.save_menu(project, "6\nmy server fix\n5\n")
+        result = self.save_menu(project, "3\nmy server fix\n6\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.remote_file("public_html/include/app.php"), "server fix")
         self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s"), "my server fix")
@@ -543,7 +543,7 @@ class SyncRepoTest(unittest.TestCase):
         local_file.write_text("staged version\n")
         self.git(project, "add", "public_html/include/app.php")
         local_file.write_text("working version\n")
-        result = self.save_menu(project, "6\n\n5\n")  # пустой комментарий = значение по умолчанию
+        result = self.save_menu(project, "3\n\n6\n")  # пустой комментарий = значение по умолчанию
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.remote_file("public_html/include/app.php"), "working version")
         self.assertIn("server: правки на сервере ", self.git(self.remote, "log", "-1", "--format=%s"))
@@ -553,7 +553,7 @@ class SyncRepoTest(unittest.TestCase):
         (project / "public_html/include/app.php").write_text("tracked edit\n")
         new_file = project / "public_html/local-only.php"
         new_file.write_text("local addition\n")
-        result = self.save_menu(project, "6\nn\nrefuse new file\n5\n")
+        result = self.save_menu(project, "3\nn\nrefuse new file\n6\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.remote_file("public_html/include/app.php"), "tracked edit")
         self.assertEqual(self.save_remote_has(new_file), False)
@@ -563,14 +563,14 @@ class SyncRepoTest(unittest.TestCase):
         project = self.project_at_remote_head()
         new_file = project / "public_html/local-only.php"
         new_file.write_text("local addition\n")
-        result = self.save_menu(project, "6\ny\nadd new file\n5\n")
+        result = self.save_menu(project, "3\ny\nadd new file\n6\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.remote_file("public_html/local-only.php"), "local addition")
 
     def test_save_local_without_changes_reports_and_returns_to_menu(self):
         project = self.project_at_remote_head()
         before = self.git(project, "rev-parse", "HEAD")
-        result = self.save_menu(project, "6\n5\n")
+        result = self.save_menu(project, "3\n6\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Нечего сохранять", result.stdout)
         self.assertEqual(self.git(project, "rev-parse", "HEAD"), before)
@@ -588,7 +588,7 @@ class SyncRepoTest(unittest.TestCase):
         self.git(self.source, "add", "public_html/include/app.php")
         self.git(self.source, "commit", "-m", "Remote conflict")
         self.git(self.source, "push")
-        result = self.save_menu(project, "6\n5\n")
+        result = self.save_menu(project, "3\n6\n")
         out = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, out)
         self.assertIn("Rebase остановлен из-за конфликта", out)
@@ -611,7 +611,7 @@ class SyncRepoTest(unittest.TestCase):
         hook = self.remote / "hooks/pre-receive"
         hook.write_text("#!/bin/sh\necho 'push rejected by test' >&2\nexit 1\n")
         hook.chmod(0o755)
-        result = self.save_menu(project, "6\nserver fix\n5\n")
+        result = self.save_menu(project, "3\nserver fix\n6\n")
         out = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, out)
         self.assertIn("push не удался", out)
@@ -625,7 +625,7 @@ class SyncRepoTest(unittest.TestCase):
         project = self.project_at_remote_head()
         (project / "public_html/include/app.php").write_text("server fix\n")
         self.git(project, "remote", "set-url", "origin", "git@github.com:acme/site.git")
-        result = self.save_menu(project, "6\n3\n5\n")
+        result = self.save_menu(project, "3\n3\n6\n")
         out = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, out)
         self.assertIn("Доступ на запись в GitHub не настроен", out)
@@ -872,9 +872,9 @@ exit 0
         env.pop("GH_TOKEN", None)
         env.pop("GITHUB_TOKEN", None)
         env.update(extra_env or {})
-        # меню: 3 → хост, порт, пользователь, путь, затем ответы мастера
+        # меню: 4 → хост, порт, пользователь, путь, затем ответы мастера
         result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project, env=env,
-                              check=False, input="3\n127.0.0.1\n9\nsiteuser\n/srv/site\n" + answers + "\n5\n")
+                              check=False, input="4\n127.0.0.1\n9\nsiteuser\n/srv/site\n" + answers + "\n6\n")
         self.last_home = home
         return project, result, (log.read_text() if log.exists() else "")
 
@@ -1047,9 +1047,9 @@ exit 0
     def test_default_language_is_english(self):
         project = self.fixture()
         result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
-                              env=self.lang_env(), check=False, input="5\n")
-        self.assertIn("4) Change language", result.stdout)
-        self.assertIn("Choose an option [5]:", result.stdout)
+                              env=self.lang_env(), check=False, input="6\n")
+        self.assertIn("5) Change language", result.stdout)
+        self.assertIn("Choose an option [6]:", result.stdout)
         self.assertNotIn("Выберите", result.stdout)
 
     def test_russian_pack_is_used_when_selected(self):
@@ -1058,17 +1058,17 @@ exit 0
             (project / ".deploy/sync_repo_from_git.conf").read_text() + "SYNC_REPO_LANG=ru\n")
         lang_dir = Path(self.env["SYNC_REPO_LANG_DIR"])
         result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
-                              env=self.lang_env(SYNC_REPO_LANG_DIR=str(lang_dir)), check=False, input="5\n")
-        self.assertIn("4) Сменить язык", result.stdout)
+                              env=self.lang_env(SYNC_REPO_LANG_DIR=str(lang_dir)), check=False, input="6\n")
+        self.assertIn("5) Сменить язык", result.stdout)
 
     def test_change_language_menu_persists_and_restarts(self):
         project = self.fixture()
         lang_dir = Path(self.env["SYNC_REPO_LANG_DIR"])
         result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
                               env=self.lang_env(SYNC_REPO_LANG_DIR=str(lang_dir)), check=False,
-                              input="4\n2\n5\n")
+                              input="5\n2\n6\n")
         self.assertIn("Interface language", result.stdout)
-        self.assertIn("4) Сменить язык", result.stdout)  # меню перезапущено на русском
+        self.assertIn("5) Сменить язык", result.stdout)  # меню перезапущено на русском
         self.assertIn("SYNC_REPO_LANG=ru", (project / ".deploy/sync_repo_from_git.conf").read_text())
 
     def test_unknown_or_unsafe_language_pack_falls_back_to_english(self):
@@ -1078,12 +1078,12 @@ exit 0
         (bad / "ru.sh").write_text("L_m171='$(touch /tmp/pwned_by_pack)'\n")
         result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
                               env=self.lang_env(SYNC_REPO_LANG="ru", SYNC_REPO_LANG_DIR=str(bad)),
-                              check=False, input="5\n")
+                              check=False, input="6\n")
         self.assertIn("Using English", result.stderr)
         self.assertIn("1) Yes, update", result.stdout)
         self.assertFalse(Path("/tmp/pwned_by_pack").exists())
         result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project,
-                              env=self.lang_env(SYNC_REPO_LANG="xx"), check=False, input="5\n")
+                              env=self.lang_env(SYNC_REPO_LANG="xx"), check=False, input="6\n")
         self.assertIn("1) Yes, update", result.stdout)
 
     def test_only_selected_language_pack_is_downloaded(self):
@@ -1099,7 +1099,7 @@ exit 0
         (tools / "curl").chmod(0o755)
         env = self.lang_env(SYNC_REPO_LANG="ru", SYNC_REPO_AUTO_UPDATE="1",
                             PATH=str(tools) + os.pathsep + os.environ["PATH"])
-        self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project, env=env, check=False, input="5\n")
+        self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project, env=env, check=False, input="6\n")
         urls = log.read_text().split()
         self.assertTrue(any(u.endswith("/.deploy/lang/ru.sh") for u in urls), urls)
         self.assertFalse(any("/lang/en.sh" in u for u in urls), urls)
@@ -1297,8 +1297,8 @@ exit 0
         for key in ("SYNC_REPO_LANG", "SYNC_REPO_LANG_DIR"):
             env.pop(key, None)
         result = self.run_cmd("bash", ".deploy/sync_repo_from_git.sh", cwd=project, env=env,
-                              check=False, input="5\n")
-        self.assertIn("Choose an option [5]: ", result.stdout)
+                              check=False, input="6\n")
+        self.assertIn("Choose an option [6]: ", result.stdout)
 
     def test_sensitive_directories_are_blocked_from_web_and_stay_out_of_git(self):
         project = self.fixture()

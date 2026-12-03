@@ -6,7 +6,7 @@ set -Eeuo pipefail
 # Переопределяем pager только для этого процесса, не меняя настройки пользователя.
 export GIT_PAGER=cat
 
-SCRIPT_VERSION="1.10.0"
+SCRIPT_VERSION="1.10.1"
 AUTO_MODE=false
 INSTALL_MODE=false
 SAVE_LOCAL_MODE=false
@@ -2367,13 +2367,13 @@ echo
 if [[ "${AUTO_MODE}" == false ]]; then
     while true; do
         echo
-        echo "$(t m171 "1) Yes, update")"
+        echo "$(t m171 "1) Yes, update the server from GitHub")"
         echo "$(t m172 "2) Sync status")"
-        echo "$(t m173 "3) Set up auto-deploy via GitHub Actions")"
-        echo "$(t m174 "4) Change language")"
-        echo "$(t m175 "5) Cancel")"
-        echo "$(t m275 "6) Save local server changes to GitHub")"
-        printf "$(t m176 "Choose an option [5]: ")"
+        echo "$(t m275 "3) Save local server changes to GitHub")"
+        echo "$(t m173 "4) Set up auto-deploy via GitHub Actions")"
+        echo "$(t m174 "5) Change language")"
+        echo "$(t m175 "6) Cancel")"
+        printf "$(t m176 "Choose an option [6]: ")"
         IFS= read -r CONFIRM
         printf '\n'
         case "${CONFIRM}" in
@@ -2385,17 +2385,17 @@ if [[ "${AUTO_MODE}" == false ]]; then
                 read -r -p "$(t m108 "Press Enter to return to the menu... ")"
                 ;;
             3)
-                setup_actions_autodeploy
+                save_local_changes || true
                 ;;
             4)
+                setup_actions_autodeploy
+                ;;
+            5)
                 change_language
                 ;;
-            5|"")
+            6|"")
                 echo "$(t m177 "Cancelled.")"
                 exit 0
-                ;;
-            6)
-                save_local_changes || true
                 ;;
             *)
                 echo "$(t m178 "Error: enter a number from 1 to 6.")"

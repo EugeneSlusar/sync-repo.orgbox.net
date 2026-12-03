@@ -335,18 +335,18 @@ L_m168='Обновляются только файлы под управлени
 L_m169='При локальных правках предложу сохранить копию и заменить их версией из репозитория.'
 # en: In --auto mode local edits stop the update; conflicts with local files are protected too.
 L_m170='В режиме --auto локальные правки останавливают обновление; конфликты локальных файлов также защищены.'
-# en: 1) Yes, update
-L_m171='1) Да, обновить'
+# en: 1) Yes, update the server from GitHub
+L_m171='1) Да, обновить сервер с GitHub'
 # en: 2) Sync status
 L_m172='2) Статус синхронизации'
-# en: 3) Set up auto-deploy via GitHub Actions
-L_m173='3) Настроить автодеплой через GitHub Actions'
-# en: 4) Change language
-L_m174='4) Сменить язык'
-# en: 5) Cancel
-L_m175='5) Отмена'
-# en: Choose an option [5]:
-L_m176='Выберите пункт [5]: '
+# en: 4) Set up auto-deploy via GitHub Actions
+L_m173='4) Настроить автодеплой через GitHub Actions'
+# en: 5) Change language
+L_m174='5) Сменить язык'
+# en: 6) Cancel
+L_m175='6) Отмена'
+# en: Choose an option [6]:
+L_m176='Выберите пункт [6]: '
 # en: Cancelled.
 L_m177='Отменено.'
 # en: Error: enter a number from 1 to 6.
@@ -542,8 +542,8 @@ L_m272='Строка ${hook_line_no} файла ${HOOK_ENV_FILE} пропуще�
 L_m273='Переменная ${hook_name} в ${HOOK_ENV_FILE} не разрешена и пропущена.'
 # en: Old OpenSSH: StrictHostKeyChecking=accept-new is not supported, using ${host_checking}.
 L_m274='Старый OpenSSH: опция StrictHostKeyChecking=accept-new не поддерживается, использую ${host_checking}.'
-# en: 6) Save local server changes to GitHub
-L_m275='6) Сохранить локальные изменения на сервере в GitHub'
+# en: 3) Save local server changes to GitHub
+L_m275='3) Сохранить локальные изменения на сервере в GitHub'
 # en: Saving local server changes to GitHub
 L_m276='Сохранение локальных изменений с сервера в GitHub'
 # en: Error: this operation needs a Git repository with a checked-out branch.
